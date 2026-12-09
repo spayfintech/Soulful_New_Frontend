@@ -18,6 +18,7 @@
     "axios": "^1.13.6",
     "framer-motion": "^12.38.0",
     "lucide-react": "^1.21.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.2.4",
     "react-apexcharts": "^2.1.0",
     "react-dom": "^19.2.4",
