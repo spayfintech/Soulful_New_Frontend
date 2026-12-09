@@ -19,7 +19,7 @@ import {
   RefreshCw,
   CheckSquare,
   Square,
-  Pencil  // 👈 Replace DollarSign with Percent
+  Pencil
 } from "lucide-react";
 import toast from "react-hot-toast";
 
@@ -182,8 +182,9 @@ const Products = () => {
         : filters.approvalFilter === "pending" ? p.approval_status === "pending"
           : filters.approvalFilter === "rejected" ? p.approval_status === "rejected"
             : true;
-      const matchesStatus = filters.statusFilter === "active" ? p.status === 1
-        : filters.statusFilter === "inactive" ? p.status === 0
+      // FIXED: status is boolean, compare with true/false
+      const matchesStatus = filters.statusFilter === "active" ? p.status === true
+        : filters.statusFilter === "inactive" ? p.status === false
           : true;
       const matchesVendor = filters.vendorFilter ? getVendorCreatorId(p) == filters.vendorFilter : true;
 
@@ -254,12 +255,12 @@ const Products = () => {
 
     const isApprove = action === 'approve';
 
-    // Optimistic update
+    // Optimistic update - status is boolean
     setLocalProducts(prev => Array.isArray(prev) ? prev.map(p =>
       selectedProducts.has(p.id) ? {
         ...p,
         approval_status: isApprove ? "approved" : "rejected",
-        status: isApprove ? 1 : 0,
+        status: isApprove ? true : false, // FIXED
         commission: commission || p.commission,
         commission_type: commission_type || p.commission_type,
         rejection_reason: rejection_reason || p.rejection_reason,
@@ -327,7 +328,7 @@ const Products = () => {
         p.id === product.id ? {
           ...p,
           approval_status: action === "approve" ? "approved" : "rejected",
-          status: action === "approve" ? 1 : 0,
+          status: action === "approve" ? true : false, // FIXED
           commission: commission || p.commission,
           commission_type: commission_type || p.commission_type,
           rejection_reason: rejection_reason || p.rejection_reason,
@@ -390,8 +391,9 @@ const Products = () => {
       return;
     }
 
+    // Optimistic update - status is boolean, toggle with !
     setLocalProducts(prev => Array.isArray(prev) ? prev.map(p =>
-      p.id === id ? { ...p, status: currentStatus === 1 ? 0 : 1 } : p
+      p.id === id ? { ...p, status: !currentStatus } : p
     ) : []);
 
     setActionLoading(`status-${id}`);
@@ -400,7 +402,7 @@ const Products = () => {
         url: `/admin/products/${id}/toggle-status`,
         data: {}
       });
-      toast.success(currentStatus === 1 ? "Product deactivated" : "Product activated");
+      toast.success(currentStatus ? "Product deactivated" : "Product activated");
       await refetch({ force: true });
     } catch (err) {
       await refetch({ force: true });
@@ -414,8 +416,6 @@ const Products = () => {
   // ========================================
   // DELETE HANDLER
   // ========================================
-  // In Products.jsx - Update the handleDelete function
-
   const handleDelete = useCallback(async (id) => {
     if (!permissions.canDeleteProducts && !isAdmin) {
       toast.error("You don't have permission to delete products");
@@ -445,6 +445,7 @@ const Products = () => {
       toast.error(errorMessage);
     }
   }, [permissions.canDeleteProducts, isAdmin, deleteData, refetch]);
+
   // ========================================
   // PAGINATION
   // ========================================
@@ -1092,14 +1093,14 @@ const Products = () => {
                         <button
                           onClick={() => handleToggleStatus(product.id, product.status)}
                           disabled={actionLoading === `status-${product.id}`}
-                          className={`flex items-center gap-2 px-3 py-1 rounded-lg text-sm font-medium transition ${product.status === 1
+                          className={`flex items-center gap-2 px-3 py-1 rounded-lg text-sm font-medium transition ${product.status === true
                             ? "bg-green-100 text-green-700 hover:bg-green-200"
                             : "bg-gray-100 text-gray-700 hover:bg-gray-200"
                             } disabled:opacity-50`}
                         >
                           {actionLoading === `status-${product.id}` ? (
                             <RefreshCw size={14} className="animate-spin" />
-                          ) : product.status === 1 ? (
+                          ) : product.status === true ? (
                             <>
                               <Power size={14} />
                               Active

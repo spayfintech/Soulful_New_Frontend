@@ -7,6 +7,7 @@ import usePost from "../../api/hooks/usePost";
 import useGet from "../../api/hooks/useGet";
 import { getImageUrl } from "../../utils/getImageUrl";
 import toast from "react-hot-toast";
+import { QRCodeCanvas } from "qrcode.react";
 import {
   Check,
   Truck,
@@ -16,9 +17,263 @@ import {
   User,
   CheckCircle2,
   Loader2,
+  X,
+  RefreshCw,
+  Smartphone,
 } from "lucide-react";
 
+
 const steps = ["Info", "Shipping", "Payment", "Review"];
+
+/**
+ * Normalize the different response shapes returned by usePost.
+ * Supports:
+ *   { data: {...} }
+ *   { success: true, data: {...} }
+ *   Axios-like { data: { success: true, data: {...} } }
+ */
+const unwrapApiData = (response) => {
+  let current = response;
+
+  for (let i = 0; i < 3; i += 1) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) {
+      break;
+    }
+
+    const hasEnvelope = Object.prototype.hasOwnProperty.call(current, "data");
+    const hasSuccessEnvelope =
+      Object.prototype.hasOwnProperty.call(current, "success") ||
+      Object.prototype.hasOwnProperty.call(current, "message");
+
+    if (hasEnvelope && hasSuccessEnvelope) {
+      current = current.data;
+      continue;
+    }
+
+    if (hasEnvelope && Object.keys(current).length === 1) {
+      current = current.data;
+      continue;
+    }
+
+    break;
+  }
+
+  return current;
+};
+
+const getApiMessage = (response, fallback) => {
+  return (
+    response?.response?.data?.message ||
+    response?.data?.message ||
+    response?.message ||
+    fallback
+  );
+};
+
+/**
+ * Airpay's decrypted QR response can vary by merchant/API version.
+ * Find the first useful QR payload without hard-coding one nested path.
+ */
+const findQrPayload = (value) => {
+  const preferredKeys = [
+    "qr",
+    "qrcode",
+    "qr_code",
+    "qr_data",
+    "qr_string",
+    "qr_url",
+    "upi_qr",
+    "upi_qr_code",
+    "upi_string",
+    "upi_link",
+    "upi_url",
+  ];
+
+  const visited = new Set();
+
+  const walk = (node) => {
+    if (node === null || node === undefined) return null;
+
+    if (typeof node === "string") {
+      const text = node.trim();
+      if (!text) return null;
+      if (
+        text.startsWith("upi://") ||
+        text.startsWith("data:image/") ||
+        /^https?:\/\//i.test(text)
+      ) {
+        return text;
+      }
+      return null;
+    }
+
+    if (typeof node !== "object") return null;
+    if (visited.has(node)) return null;
+    visited.add(node);
+
+    for (const key of preferredKeys) {
+      if (Object.prototype.hasOwnProperty.call(node, key)) {
+        const found = walk(node[key]);
+        if (found) return found;
+      }
+    }
+
+    for (const [key, child] of Object.entries(node)) {
+      if (preferredKeys.includes(key.toLowerCase())) continue;
+      const found = walk(child);
+      if (found) return found;
+    }
+
+    return null;
+  };
+
+  return walk(value);
+};
+
+const findAirpayTransactionId = (value) => {
+  const keys = [
+    "ap_transactionid",
+    "ap_transaction_id",
+    "transactionid",
+    "transaction_id",
+    "txn_id",
+    "txnid",
+  ];
+
+  const visited = new Set();
+
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return null;
+    visited.add(node);
+
+    for (const key of keys) {
+      if (node[key] !== undefined && node[key] !== null && String(node[key]).trim()) {
+        return String(node[key]).trim();
+      }
+    }
+
+    for (const child of Object.values(node)) {
+      const found = walk(child);
+      if (found) return found;
+    }
+
+    return null;
+  };
+
+  return walk(value);
+};
+
+const AirpayQrModal = ({
+  open,
+  onClose,
+  qrPayload,
+  amount,
+  orderNumber,
+  transactionId,
+  paymentStatus,
+  checkingStatus,
+  onCheckStatus,
+}) => {
+  if (!open) return null;
+
+  const isImage =
+    typeof qrPayload === "string" &&
+    (qrPayload.startsWith("data:image/") ||
+      /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(qrPayload));
+
+  const isSuccess = ["success", "successful", "paid", "completed"].includes(
+    String(paymentStatus || "").toLowerCase()
+  );
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="relative w-full max-w-md rounded-3xl bg-white shadow-2xl overflow-hidden">
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute right-4 top-4 z-10 rounded-full bg-gray-100 p-2 text-gray-600 hover:bg-gray-200 transition"
+          aria-label="Close payment modal"
+        >
+          <X size={18} />
+        </button>
+
+        <div className="bg-gradient-to-r from-[#8B0D3A] to-[#7A1C3D] px-6 py-5 text-white">
+          <p className="text-xs uppercase tracking-wider opacity-80">Secure UPI Payment</p>
+          <h2 className="mt-1 text-xl font-semibold">Scan & Pay</h2>
+          {orderNumber && <p className="mt-1 text-xs opacity-80">Order: {orderNumber}</p>}
+        </div>
+
+        <div className="p-6 text-center">
+          <div className="mb-4 flex items-center justify-center gap-2 text-gray-700">
+            <Smartphone size={18} className="text-[#8B0D3A]" />
+            <span className="text-sm">Scan this QR using any UPI app</span>
+          </div>
+
+          <div className="mx-auto flex min-h-[260px] w-[260px] items-center justify-center rounded-2xl border border-gray-200 bg-white p-4 shadow-inner">
+            {qrPayload ? (
+              isImage ? (
+                <img
+                  src={qrPayload}
+                  alt="Airpay UPI QR"
+                  className="h-[220px] w-[220px] object-contain"
+                />
+              ) : (
+                <QRCodeCanvas
+                  value={qrPayload}
+                  size={220}
+                  level="H"
+                  includeMargin
+                />
+              )
+            ) : (
+              <p className="px-6 text-sm text-red-600">
+                QR data was not returned by Airpay.
+              </p>
+            )}
+          </div>
+
+          <div className="mt-5 rounded-2xl bg-gray-50 p-4">
+            <div className="flex justify-between text-sm">
+              <span className="text-gray-500">Amount</span>
+              <span className="font-semibold text-[#8B0D3A]">
+                ₹{Number(amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+            {transactionId && (
+              <div className="mt-2 text-left">
+                <p className="text-[11px] text-gray-400">Transaction ID</p>
+                <p className="break-all text-xs font-medium text-gray-700">{transactionId}</p>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4">
+            {isSuccess ? (
+              <div className="rounded-xl bg-green-50 px-4 py-3 text-sm font-medium text-green-700">
+                Payment successful. Finalizing your order…
+              </div>
+            ) : (
+              <>
+                <p className="mb-3 text-xs text-gray-500">
+                  After completing the payment, tap the button below. The system will verify the transaction with Airpay.
+                </p>
+                <button
+                  type="button"
+                  onClick={onCheckStatus}
+                  disabled={checkingStatus || !transactionId}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#8B0D3A] px-4 py-3 text-sm font-semibold text-white transition hover:bg-[#6b0a2e] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <RefreshCw size={16} className={checkingStatus ? "animate-spin" : ""} />
+                  {checkingStatus ? "Checking Payment…" : "Check Payment Status"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const Input = ({ name, value, onChange, placeholder, type = "text", required = false }) => (
   <div className="relative">
@@ -44,6 +299,18 @@ export default function Checkout() {
   const { postData, loading, error } = usePost();
   const [creatingAddress, setCreatingAddress] = useState(false);
   const [placingOrder, setPlacingOrder] = useState(false);
+
+  // Airpay payment state
+  const [airpayModalOpen, setAirpayModalOpen] = useState(false);
+  const [airpayQrPayload, setAirpayQrPayload] = useState("");
+  const [airpayOrderId, setAirpayOrderId] = useState(null);
+  const [airpayOrderNumber, setAirpayOrderNumber] = useState("");
+  const [airpayPaymentId, setAirpayPaymentId] = useState(null);
+  const [airpayTransactionId, setAirpayTransactionId] = useState("");
+  const [airpayAmount, setAirpayAmount] = useState(0);
+  const [airpayPaymentStatus, setAirpayPaymentStatus] = useState("pending");
+  const [checkingAirpayStatus, setCheckingAirpayStatus] = useState(false);
+  const [airpayPolling, setAirpayPolling] = useState(false);
 
   // Fetch user addresses
   const { data: addressesData, refetch: refetchAddresses, loading: addressesLoading } = useGet("/address");
@@ -196,31 +463,178 @@ export default function Checkout() {
     return { valid: true };
   };
 
+  const goToOrderComplete = (orderDataResponse, paymentMethod) => {
+    navigate("/order-complete", {
+      state: {
+        orderData: {
+          orderId: orderDataResponse.order_id,
+          orderNumber: orderDataResponse.order_number,
+          grandTotal: orderDataResponse.grand_total,
+          createdAt: new Date().toISOString(),
+        },
+        orderSummary: {
+          items,
+          itemsByVendor,
+          totals,
+          shippingAddress: form,
+          paymentMethod,
+        },
+      },
+    });
+  };
+
+  const checkAirpayStatus = async ({ silent = false } = {}) => {
+    if (!airpayPaymentId) {
+      if (!silent) showToast("Payment information is missing. Please retry payment.");
+      return false;
+    }
+
+    setCheckingAirpayStatus(true);
+
+    try {
+      // First ask PaymentController to verify with Airpay.
+      const verifyResponse = await postData({
+        url: "/payment/verify",
+        data: {
+          payment_id: airpayPaymentId,
+          ap_transactionid: airpayTransactionId || undefined,
+        },
+      });
+
+      const verifyData = unwrapApiData(verifyResponse);
+      const verifyStatus = String(
+        verifyData?.status || verifyData?.payment_status || ""
+      ).toLowerCase();
+
+      if (
+        verifyStatus === "success" ||
+        verifyStatus === "successful" ||
+        verifyStatus === "paid" ||
+        verifyStatus === "completed" ||
+        verifyResponse?.success === true && verifyStatus === "success"
+      ) {
+        setAirpayPaymentStatus("success");
+        setAirpayPolling(false);
+        setAirpayModalOpen(false);
+
+        toast.success("Payment successful!");
+
+        goToOrderComplete(
+          {
+            order_id: airpayOrderId,
+            order_number: airpayOrderNumber,
+            grand_total: airpayAmount,
+          },
+          "upi"
+        );
+
+        return true;
+      }
+
+      setAirpayPaymentStatus("pending");
+      if (!silent) showToast("Payment is still pending. Complete the UPI payment and check again.", "error");
+      return false;
+    } catch (err) {
+      console.error("Airpay status check error:", err);
+      if (!silent) {
+        showToast(getApiMessage(err, "Unable to check payment status."));
+      }
+      return false;
+    } finally {
+      setCheckingAirpayStatus(false);
+    }
+  };
+
+  // Poll Airpay verification while the QR modal is open.
+  useEffect(() => {
+    if (!airpayModalOpen || !airpayPaymentId || !airpayPolling) return undefined;
+
+    const timer = setInterval(() => {
+      checkAirpayStatus({ silent: true });
+    }, 5000);
+
+    return () => clearInterval(timer);
+  }, [airpayModalOpen, airpayPaymentId, airpayPolling, airpayTransactionId, airpayOrderId]);
+
+  const initializeAirpayPayment = async (orderDataResponse) => {
+    const orderId = orderDataResponse?.order_id;
+
+    if (orderId === undefined || orderId === null || String(orderId).trim() === "") {
+      throw new Error("The order ID was not returned by the place-order API.");
+    }
+
+    const paymentResponse = await postData({
+      url: "/payment/create-order",
+      data: {
+        // IMPORTANT: this is the database order ID, not the alpha-numeric order_number.
+        order_id: orderId,
+      },
+    });
+
+    const paymentData = unwrapApiData(paymentResponse);
+
+    if (!paymentData?.payment_id) {
+      throw new Error(
+        getApiMessage(paymentResponse, "Unable to initialize Airpay payment.")
+      );
+    }
+
+    const gateway = paymentData?.gateway ?? paymentData?.gateway_response ?? null;
+    const qrPayload =
+      findQrPayload(gateway) ||
+      findQrPayload(paymentData?.gateway) ||
+      findQrPayload(paymentData);
+
+    const gatewayTransactionId =
+      findAirpayTransactionId(gateway) ||
+      paymentData?.transaction_id ||
+      findAirpayTransactionId(paymentData);
+
+    setAirpayOrderId(orderId);
+    setAirpayOrderNumber(
+      paymentData?.order_number || orderDataResponse?.order_number || String(orderId)
+    );
+    setAirpayPaymentId(paymentData.payment_id);
+    setAirpayTransactionId(gatewayTransactionId || "");
+    setAirpayAmount(paymentData.amount ?? orderDataResponse?.grand_total ?? totals.grand_total ?? 0);
+    setAirpayPaymentStatus("pending");
+
+    if (!qrPayload) {
+      console.error("Airpay QR payload missing. Full payment response:", paymentResponse);
+      throw new Error(
+        "Airpay payment was initialized, but no QR data was returned by the gateway. Check the API response/logs."
+      );
+    }
+
+    setAirpayQrPayload(qrPayload);
+    setAirpayModalOpen(true);
+    setAirpayPolling(true);
+  };
+
   const handlePlaceOrder = async () => {
     const stockCheck = validateStock();
     if (!stockCheck.valid) {
-      showToast(`Not enough stock for "${stockCheck.product}". Only ${stockCheck.available} left.`);
+      showToast(
+        `Not enough stock for "${stockCheck.product}". Only ${stockCheck.available} left.`
+      );
       return;
     }
 
-    if (form.payment !== "cod") {
-      showToast("Online payments are currently unavailable. Please select Cash on Delivery");
-      return;
-    }
+    if (!validateStep()) return;
 
     setPlacingOrder(true);
 
     try {
       let addressId = form.selectedAddressId;
 
-      // If new address and user wants to save it, create address first
+      // If new address and user wants to save it, create address first.
       if (!addressId && form.saveAddress) {
         setCreatingAddress(true);
-        
+
         const addressResponse = await postData({
           url: "/address",
           data: {
-            name: `${form.firstName} ${form.lastName}`,
+            name: `${form.firstName} ${form.lastName}`.trim(),
             phone: form.phone,
             address_line1: form.addressLine1,
             address_line2: form.addressLine2,
@@ -229,32 +643,30 @@ export default function Checkout() {
             postal_code: form.zip,
             country: form.country,
             is_default: false,
-          }
+          },
         });
-        
-        // Get address ID from response
-        addressId = addressResponse?.data?.id || addressResponse?.id;
-        
+
+        const addressData = unwrapApiData(addressResponse);
+        addressId = addressData?.id || addressData?.address_id;
+
         if (!addressId) {
-          toast.error("Failed to save address. Please try again.");
-          setCreatingAddress(false);
-          setPlacingOrder(false);
-          return;
+          throw new Error(
+            getApiMessage(addressResponse, "Failed to save address. Please try again.")
+          );
         }
-        
+
+        setForm((prev) => ({ ...prev, selectedAddressId: addressId }));
         setCreatingAddress(false);
       }
 
-      // Prepare order data
       const orderData = {
         address_id: addressId || null,
-        payment_method: form.payment,
+        payment_method: form.payment === "upi" ? "upi" : form.payment,
         notes: form.notes,
       };
 
-      // Send address details if no address ID exists
       if (!addressId) {
-        orderData.name = `${form.firstName} ${form.lastName}`;
+        orderData.name = `${form.firstName} ${form.lastName}`.trim();
         orderData.phone = form.phone;
         orderData.address_line1 = form.addressLine1;
         orderData.address_line2 = form.addressLine2;
@@ -264,45 +676,44 @@ export default function Checkout() {
         orderData.country = form.country;
       }
 
-      // Validate we have address info
       if (!orderData.address_id && (!orderData.name || !orderData.address_line1)) {
-        toast.error("Please provide a complete address");
-        setPlacingOrder(false);
-        return;
+        throw new Error("Please provide a complete address.");
       }
 
-      // Place order
+      // STEP 1: Create the ecommerce order.
       const response = await postData({
         url: "/place-order",
         data: orderData,
       });
 
-      let orderDataResponse = response.data?.data || response.data;
-      if (response.success && response.data) {
-        orderDataResponse = response.data;
+      const orderDataResponse = unwrapApiData(response);
+
+      if (!orderDataResponse?.order_id) {
+        throw new Error(
+          getApiMessage(response, "Order was not created successfully.")
+        );
       }
 
-      navigate("/order-complete", {
-        state: {
-          orderData: {
-            orderId: orderDataResponse.order_id,
-            orderNumber: orderDataResponse.order_number,
-            grandTotal: orderDataResponse.grand_total,
-            createdAt: new Date().toISOString(),
-          },
-          orderSummary: {
-            items,
-            itemsByVendor,
-            totals,
-            shippingAddress: form,
-            paymentMethod: form.payment,
-          },
-        },
-      });
+      // COD is complete immediately. Do not call Airpay for COD.
+      if (form.payment === "cod") {
+        toast.success("Order placed successfully!");
+        goToOrderComplete(orderDataResponse, "cod");
+        return;
+      }
+
+      // STEP 2: Initialize Airpay and open QR modal.
+      if (form.payment === "upi") {
+        await initializeAirpayPayment(orderDataResponse);
+        toast.success("UPI QR generated. Complete the payment to continue.");
+        return;
+      }
+
+      throw new Error("Selected payment method is not currently supported.");
     } catch (err) {
-      console.error("Order placement error:", err);
-      showToast(err?.response?.data?.message || "Failed to place order");
+      console.error("Order/payment placement error:", err);
+      showToast(getApiMessage(err, err?.message || "Failed to place order."));
     } finally {
+      setCreatingAddress(false);
       setPlacingOrder(false);
     }
   };
@@ -619,7 +1030,7 @@ export default function Checkout() {
                       {[
                         { key: "cod", label: "Cash on Delivery", icon: "💰", disabled: false, desc: "Pay when you receive the order" },
                         { key: "card", label: "Credit/Debit Card", icon: "💳", disabled: true, desc: "Coming soon" },
-                        { key: "upi", label: "UPI", icon: "📱", disabled: true, desc: "Coming soon" },
+                        { key: "upi", label: "UPI / QR Payment", icon: "📱", disabled: false, desc: "Scan Airpay QR and pay securely" },
                         { key: "netbanking", label: "Net Banking", icon: "🏦", disabled: true, desc: "Coming soon" },
                       ].map((p) => (
                         <div
@@ -857,6 +1268,24 @@ export default function Checkout() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* AIRPAY QR PAYMENT MODAL */}
+      <AirpayQrModal
+        open={airpayModalOpen}
+        onClose={() => {
+          if (!checkingAirpayStatus) {
+            setAirpayPolling(false);
+            setAirpayModalOpen(false);
+          }
+        }}
+        qrPayload={airpayQrPayload}
+        amount={airpayAmount}
+        orderNumber={airpayOrderNumber}
+        transactionId={airpayTransactionId}
+        paymentStatus={airpayPaymentStatus}
+        checkingStatus={checkingAirpayStatus}
+        onCheckStatus={() => checkAirpayStatus({ silent: false })}
+      />
 
       {/* FOOTER */}
       <div className="text-center pb-10 text-xs text-gray-400">
